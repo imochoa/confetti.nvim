@@ -38,9 +38,6 @@ confetti.highlight_at_cursor()
 -- Clear all highlights
 confetti.clear_highlights()
 
--- Show all highlight groups (prints to console)
-confetti.show_highlights()
-
 -- Open a visual buffer showing all highlight groups
 confetti.test_highlights()
 
@@ -109,13 +106,6 @@ return {
           require("confetti").clear_highlights()
         end,
         desc = "clear confetti highlights",
-      },
-      {
-        "<leader>*s",
-        function()
-          require("confetti").show_highlights()
-        end,
-        desc = "show confetti highlight groups",
       },
       {
         "<leader>*t",
@@ -220,7 +210,7 @@ flowchart LR
 
 ## Setup
 
-Clone the test dependencies (mini.nvim, which provides `mini.test` and `mini.doc`) into `deps/`:
+Clone the test dependencies (mini.nvim, which provides `mini.test`) into `deps/`:
 
 ```bash
 just setup
@@ -318,7 +308,7 @@ vim.keymap.set("v", "<space>x", ":lua<CR>")
 
 - **StyLua**: Configured in `.stylua.toml`, run through `.pre-commit-config.yaml`
 - **Testing**: Uses [mini.test](https://github.com/nvim-mini/mini.nvim/blob/main/readmes/mini-test.md); tests live in `tests/test_*.lua`
-- **Docs**: `just docs` regenerates `doc/` with mini.doc
+- **CI**: `.github/workflows/test.yml` runs `just setup test-all` on every pull request
 
 # Lua
 

@@ -98,22 +98,78 @@ T["setup"]["reuses highlight groups defined after require"] = function()
   )
 end
 
+T["setup"]["keeps the next colour on ColorScheme"] = function()
+  local groups = child.lua([[
+    M.setup({})
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'aaa bbb ccc ddd' })
+    for _, col in ipairs({ 0, 4, 8 }) do
+      vim.api.nvim_win_set_cursor(0, { 1, col })
+      M.highlight_at_cursor()
+    end
+    vim.cmd('doautocmd ColorScheme')
+    vim.api.nvim_win_set_cursor(0, { 1, 12 })
+    M.highlight_at_cursor()
+    local groups = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, require('confetti.constants').ns_id, 0, -1, { details = true })) do
+      table.insert(groups, mark[4].hl_group)
+    end
+    return groups
+  ]])
+  -- The 4th word must not start over with the colour of the 1st one
+  eq(groups, { "ConfettiHLGroup1", "ConfettiHLGroup2", "ConfettiHLGroup3", "ConfettiHLGroup4" })
+end
+
+T["setup"]["uses reused highlight groups in the given order"] = function()
+  child.lua([[
+    vim.api.nvim_set_hl(0, 'Zeta', { bg = '#111111' })
+    vim.api.nvim_set_hl(0, 'Alpha', { bg = '#222222' })
+    M.setup({ reused_hlgroups = { 'Zeta', 'Alpha' } })
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, {'a test'})
+    vim.api.nvim_win_set_cursor(0, {1, 2})
+    M.highlight_at_cursor()
+  ]])
+  eq(
+    child.lua_get(
+      [[vim.api.nvim_buf_get_extmarks(0, require('confetti.constants').ns_id, 0, -1, {details = true})[1][4].hl_group]]
+    ),
+    "Zeta"
+  )
+end
+
+-- Test that highlights follow edits and new windows on their own
+T["auto reapply"] = MiniTest.new_set()
+
+T["auto reapply"]["rescans once after a burst of text changes"] = function()
+  local result = child.lua([[
+    M.setup({ log_level = vim.log.levels.OFF })
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'foo bar' })
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    M.highlight_at_cursor()
+    vim.api.nvim_buf_set_lines(0, 1, 1, false, { 'another foo' })
+
+    -- Every rescan starts by clearing the (one) visible buffer
+    local rescans = 0
+    local clear_namespace = vim.api.nvim_buf_clear_namespace
+    vim.api.nvim_buf_clear_namespace = function(...)
+      rescans = rescans + 1
+      return clear_namespace(...)
+    end
+    for _ = 1, 10 do
+      vim.cmd('doautocmd TextChanged')
+    end
+    vim.wait(500)
+
+    local positions = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, require('confetti.constants').ns_id, 0, -1, {})) do
+      table.insert(positions, { mark[2], mark[3] })
+    end
+    return { rescans = rescans, positions = positions }
+  ]])
+  eq(result, { rescans = 1, positions = { { 0, 0 }, { 1, 8 } } })
+end
+
 -- Test highlight_at_cursor functionality
 T["highlight_at_cursor"] = MiniTest.new_set()
-
-T["highlight_at_cursor"]["runs without error on word"] = function()
-  child.lua([[
-    M.setup()
-    -- Create a buffer with some text
-    vim.api.nvim_buf_set_lines(0, 0, -1, false, {'test word test', 'another test line'})
-    vim.api.nvim_win_set_cursor(0, {1, 0})
-  ]])
-
-  -- Should not error
-  child.lua([[M.highlight_at_cursor()]])
-  -- If we got here, no error occurred
-  eq(1, 1)
-end
 
 T["highlight_at_cursor"]["highlights cword"] = function()
   child.lua([[
@@ -150,6 +206,23 @@ T["highlight_at_cursor"]["matches a visual selection literally"] = function()
   ]=])
   -- 'a.b' at columns 0 and 8, but not 'axb' at column 4
   eq(child.lua_get([[_G.cols]]), { 0, 8 })
+end
+
+T["highlight_at_cursor"]["uses the whole line of a linewise selection"] = function()
+  local marks = child.lua([=[
+    M.setup()
+    vim.keymap.set('x', '<F2>', function() M.highlight_at_cursor() end)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { '  alpha beta', 'alpha', 'alpha beta' })
+    vim.api.nvim_win_set_cursor(0, { 1, 3 })
+    vim.api.nvim_feedkeys(vim.keycode('V<F2><Esc>'), 'x', false)
+    local marks = {}
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(0, require('confetti.constants').ns_id, 0, -1, { details = true })) do
+      table.insert(marks, { m[2], m[3], m[4].end_col })
+    end
+    return marks
+  ]=])
+  -- 'alpha beta' without the indentation, and not the lone 'alpha'
+  eq(marks, { { 0, 2, 12 }, { 2, 0, 10 } })
 end
 
 T["highlight_at_cursor"]["highlights cword at column 0 on every line"] = function()
@@ -190,63 +263,69 @@ T["clear_highlights"]["clears highlights"] = function()
   eq(mark_count, 0)
 end
 
--- Test module structure
-T["module structure"] = MiniTest.new_set()
+-- Test the reload helper
+T["reload"] = MiniTest.new_set()
 
-T["module structure"]["exports setup function"] = function()
-  local has_setup = child.lua_get([[type(M.setup)]])
-  eq(has_setup, "function")
-end
-
-T["module structure"]["exports highlight_at_cursor function"] = function()
-  local has_fn = child.lua_get([[type(M.highlight_at_cursor)]])
-  eq(has_fn, "function")
-end
-
-T["module structure"]["exports clear_highlights function"] = function()
-  local has_fn = child.lua_get([[type(M.clear_highlights)]])
-  eq(has_fn, "function")
-end
-
-T["module structure"]["exports reload function"] = function()
-  local has_fn = child.lua_get([[type(M.reload)]])
-  eq(has_fn, "function")
+T["reload"]["reloads the submodules too"] = function()
+  local reloaded = child.lua([[
+    M.setup({ log_level = vim.log.levels.OFF })
+    local before = {}
+    for _, name in ipairs({ 'confetti', 'confetti.hllogic', 'confetti.utils', 'confetti.constants' }) do
+      before[name] = package.loaded[name]
+    end
+    M.reload()
+    local reloaded = {}
+    for name, module in pairs(before) do
+      reloaded[name] = package.loaded[name] ~= nil and package.loaded[name] ~= module
+    end
+    return reloaded
+  ]])
+  eq(reloaded, {
+    ["confetti"] = true,
+    ["confetti.hllogic"] = true,
+    ["confetti.utils"] = true,
+    ["confetti.constants"] = true,
+  })
 end
 
 -- Test utility functions
 T["utils module"] = MiniTest.new_set()
 
-T["utils module"]["can be required"] = function()
-  child.lua([[_G.utils = require('confetti.utils')]])
-  local can_require = child.lua_get([[_G.utils ~= nil]])
-  eq(can_require, true)
-end
-
-T["utils module"]["create_hl_groups function exists"] = function()
-  child.lua([[_G.utils = require('confetti.utils')]])
-  local has_fn = child.lua_get([[type(_G.utils.create_hl_groups)]])
-  eq(has_fn, "function")
-end
+--- Colours of a highlight group as "#rrggbb" strings
+local get_colors = [[
+  local hl = vim.api.nvim_get_hl(0, { name = ... })
+  return { fg = string.format('#%06x', hl.fg), bg = string.format('#%06x', hl.bg), bold = hl.bold, reverse = hl.reverse }
+]]
 
 T["utils module"]["create_hl_groups creates groups"] = function()
-  child.lua([[
-    _G.utils = require('confetti.utils')
-    _G.groups = _G.utils.create_hl_groups({{ guifg = "black", guibg = "red" }})
+  local groups = child.lua([[
+    return require('confetti.utils').create_hl_groups({
+      { guifg = "black", guibg = "red", bold = true, inverse = true },
+      { guibg = "#ffff00" },
+    })
   ]])
-  local group_count = child.lua_get([[#_G.groups]])
-  local exists = child.lua_get([[vim.fn.hlexists(_G.groups[1])]])
-  expect.no_equality(group_count, 0) -- Should have groups
-  eq(exists, 1)
+  eq(groups, { "ConfettiHLGroup1", "ConfettiHLGroup2" })
+  eq(child.lua(get_colors, { groups[1] }), { fg = "#000000", bg = "#ff0000", bold = true, reverse = true })
+  eq(child.lua(get_colors, { groups[2] }), { fg = "#000000", bg = "#ffff00" })
+end
+
+T["utils module"]["picks a readable text colour for named colours too"] = function()
+  local groups = child.lua([[
+    return require('confetti.utils').create_hl_groups({ { guibg = "black" }, { guibg = "navy" }, { guibg = "yellow" } })
+  ]])
+  eq(child.lua(get_colors, { groups[1] }), { fg = "#ffffff", bg = "#000000" })
+  eq(child.lua(get_colors, { groups[2] }), { fg = "#ffffff", bg = "#000080" })
+  eq(child.lua(get_colors, { groups[3] }), { fg = "#000000", bg = "#ffff00" })
+end
+
+T["utils module"]["leaves the given colour tables untouched"] = function()
+  child.lua([[M.setup()]])
+  -- The dark palette leaves guifg open, it is worked out for every group
+  eq(child.lua_get([[require('confetti.constants').dark_theme_colors[1].guifg]]), vim.NIL)
 end
 
 -- Test constants module
 T["constants module"] = MiniTest.new_set()
-
-T["constants module"]["has namespace id"] = function()
-  child.lua([[_G.constants = require('confetti.constants')]])
-  local has_ns = child.lua_get([[type(_G.constants.ns_id)]])
-  eq(has_ns, "number")
-end
 
 T["constants module"]["has default colors for dark and light themes"] = function()
   child.lua([[_G.constants = require('confetti.constants')]])
@@ -265,27 +344,6 @@ T["constants module"]["has default colors for dark and light themes"] = function
   eq(has_fn, "function")
   local default_count = child.lua_get([[#_G.constants.get_default_colors()]])
   expect.no_equality(default_count, 0)
-end
-
--- Test hllogic module
-T["hllogic module"] = MiniTest.new_set()
-
-T["hllogic module"]["cword function exists"] = function()
-  child.lua([[_G.hllogic = require('confetti.hllogic')]])
-  local has_fn = child.lua_get([[type(_G.hllogic.cword)]])
-  eq(has_fn, "function")
-end
-
-T["hllogic module"]["treesitter function exists"] = function()
-  child.lua([[_G.hllogic = require('confetti.hllogic')]])
-  local has_fn = child.lua_get([[type(_G.hllogic.treesitter)]])
-  eq(has_fn, "function")
-end
-
-T["hllogic module"]["visual_selection function exists"] = function()
-  child.lua([[_G.hllogic = require('confetti.hllogic')]])
-  local has_fn = child.lua_get([[type(_G.hllogic.visual_selection)]])
-  eq(has_fn, "function")
 end
 
 -- Test treesitter with Lua code
@@ -391,18 +449,6 @@ T["edge cases"]["handles empty buffer"] = function()
   eq(ok, true)
 end
 
-T["edge cases"]["handles single line buffer"] = function()
-  child.lua([[
-    M.setup()
-    vim.api.nvim_buf_set_lines(0, 0, -1, false, {'single'})
-    vim.api.nvim_win_set_cursor(0, {1, 0})
-  ]])
-
-  -- Should not crash
-  child.lua([[M.highlight_at_cursor()]])
-  eq(1, 1)
-end
-
 T["edge cases"]["handles buffer with no word under cursor"] = function()
   child.lua([[
     M.setup()
@@ -432,14 +478,14 @@ end
 -- Test new highlight display functions
 T["highlight display"] = MiniTest.new_set()
 
-T["highlight display"]["show_highlights runs without error"] = function()
+T["highlight display"]["test_highlights can be opened again while still on screen"] = function()
   child.lua([[
     M.setup()
-    _G.test_result = pcall(M.show_highlights)
+    M.test_highlights()
+    vim.cmd('split')
+    M.test_highlights()
   ]])
-
-  local ok = child.lua_get([[_G.test_result]])
-  eq(ok, true)
+  eq(child.lua_get([[vim.api.nvim_buf_line_count(0) > 5]]), true)
 end
 
 T["highlight display"]["test_highlights creates buffer"] = function()
@@ -547,6 +593,33 @@ T["treesitter matching"]["falls back to cword on a blank line"] = function()
   eq(job, vim.NIL)
 end
 
+T["treesitter matching"]["highlights the word, not the whole comment"] = function()
+  local texts = child.lua(setup_lua_buffer, {
+    { "-- fix the thing", "local thing = 1", "-- fix the thing" },
+    { 1, 11 },
+  })
+
+  eq(texts, { "thing", "thing", "thing" })
+end
+
+T["treesitter matching"]["highlights the word, not the whole paragraph in markdown"] = function()
+  local texts = child.lua([[
+    M.setup({ log_level = vim.log.levels.OFF })
+    vim.bo.filetype = 'markdown'
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { '# Title', '', 'the quick fox', '', 'a quick dog' })
+    vim.api.nvim_win_set_cursor(0, { 3, 5 })
+    M.highlight_at_cursor()
+    local texts = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, require('confetti.constants').ns_id, 0, -1, { details = true })) do
+      local line = vim.api.nvim_buf_get_lines(0, mark[2], mark[2] + 1, false)[1]
+      table.insert(texts, line:sub(mark[3] + 1, mark[4].end_col))
+    end
+    return texts
+  ]])
+
+  eq(texts, { "quick", "quick" })
+end
+
 -- Test the regex fallback used when treesitter has nothing to offer
 T["cword matching"] = MiniTest.new_set()
 
@@ -572,6 +645,13 @@ T["cword matching"]["highlights each occurrence exactly once"] = function()
   })
 
   eq(marks, { { 0, 6, 10 }, { 2, 6, 10 }, { 2, 12, 16 } })
+end
+
+T["cword matching"]["is case sensitive even with 'ignorecase'"] = function()
+  child.lua([[vim.o.ignorecase = true]])
+  local marks = child.lua(run_cword, { { "foo Foo FOO foo" }, { 1, 0 } })
+
+  eq(marks, { { 0, 0, 3 }, { 0, 12, 15 } })
 end
 
 T["cword matching"]["does not highlight a buffer twice when it is split"] = function()

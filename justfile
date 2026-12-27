@@ -12,13 +12,6 @@ fmt-just:
 setup:
     mkdir -p deps
     -git clone --filter=blob:none https://github.com/nvim-mini/mini.nvim deps/mini.nvim
-    -git clone --filter=blob:none https://github.com/nvim-mini/mini.doc deps/mini.doc
-
-[group('ci')]
-docs:
-    # https://nvim-mini.org/mini.nvim/doc/mini-doc.html#module-setup
-    nvim --headless --noplugin -u "./scripts/init.lua" -c "lua require('mini.doc').generate()"
-    nvim --headless --noplugin -u "./scripts/init.lua" -c ":helptags ./doc"
 
 # Run all test files
 [group('test')]
@@ -29,6 +22,3 @@ test-all:
 [group('test')]
 test-file file="./tests/test_example.lua":
     nvim --headless --noplugin -u "./scripts/init.lua" -c "lua MiniTest.run_file('{{ file }}')"
-
-show:
-  nvim -u scripts/init.lua -c "luafile tests/manual_highlight_display_test.lua"

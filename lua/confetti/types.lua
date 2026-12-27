@@ -1,9 +1,5 @@
 ---@meta
 
----@class (exact) Config
----@field x number
----@field y number
-
 ---@class GuiHighlight More info with 'help: highlight', 'help: highlight-args'
 ---@field guifg string|nil Text color (eg. "white", "#a89984" )
 ---@field guibg string|nil Background color (eg. "black", "#d79921" )
@@ -20,12 +16,8 @@
 ---@field underdouble boolean|nil  Tui highlight arg
 ---@field underline boolean|nil  Tui highlight arg
 
----@class Job More info with 'help: highlight', 'help: highlight-args'
+---@class Job A highlight that can be applied again (eg. after the text changed)
 ---@field fcn function what to call
----@field args string|nil
-
----@alias uint8 number (0-255) integers
-
----@alias hexcolor string Hex color string, eg. "#aabbcc"
+---@field args any[] arguments for `fcn`
 
 ---@alias hl_group string Named highlight group

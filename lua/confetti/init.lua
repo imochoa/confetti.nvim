@@ -1,22 +1,8 @@
 local M = {}
 
----@require "confetti.types"
-
 local constants = require("confetti.constants")
 local utils = require("confetti.utils")
 local hllogic = require("confetti.hllogic")
-
--- Before:
---
--- function My_utils.get_node_text(node)
---   return table.concat(get_node_text(node), '\n')
--- end
---
--- After:
---
--- function My_utils.get_node_text(node, bufnr)
---   return get_node_text(node, bufnr or 0)
--- end
 
 -- Private vars & fcns
 ---@type Job[]
@@ -38,12 +24,20 @@ local next_hl_group = function()
   return hl_group
 end
 
---- Reload this module (for debugging)
+--- One shared timer: starting it again replaces the run that was still pending,
+--- so a burst of events (eg. fast typing) leads to a single reapply
+local reapply_timer = assert(vim.uv.new_timer())
+
+--- Reload this module and its submodules (for debugging)
 M.reload = function()
-  package.loaded["confetti"] = nil
-  -- require("confetti").setup({})
+  -- The old module must not repaint after the new one took over
+  reapply_timer:stop()
+  for name in pairs(package.loaded) do
+    if name == "confetti" or name:find("^confetti%.") then
+      package.loaded[name] = nil
+    end
+  end
   require("confetti").setup(_fwd_config)
-  -- TODO: need to store more cache: current idx, usable hl_groups, new_hlgroups
   vim.notify("Reloaded Confetti")
 end
 
@@ -70,6 +64,15 @@ local reapply_highlights = function()
   end
 end
 
+--- Reapply the highlights once no further request came in for *delay_ms*
+---@param delay_ms number
+---@private
+local schedule_reapply = function(delay_ms)
+  if #jobs > 0 then
+    reapply_timer:start(delay_ms, 0, vim.schedule_wrap(reapply_highlights))
+  end
+end
+
 --- Set up autocommands to reapply highlights on relevant events
 ---@private
 local setup_autocommands = function()
@@ -80,22 +83,19 @@ local setup_autocommands = function()
   vim.api.nvim_create_autocmd({ "BufWinEnter", "WinNew" }, {
     group = augroup_name,
     callback = function()
-      if #jobs > 0 then
-        -- Defer to ensure the window/buffer is fully set up
-        vim.defer_fn(reapply_highlights, 10)
-      end
+      -- Defer to ensure the window/buffer is fully set up
+      schedule_reapply(10)
     end,
     desc = "Confetti: reapply highlights to new windows/buffers",
   })
 
-  -- Reapply after text changes (buffer content shifted)
+  -- Reapply after text changes (new matches, matches that are gone)
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
     group = augroup_name,
     callback = function()
-      if #jobs > 0 then
-        -- Debounce slightly to avoid excessive reapplication during rapid edits
-        vim.defer_fn(reapply_highlights, 50)
-      end
+      -- A rescan reads every visible buffer once per job: wait for a pause in
+      -- the typing. The existing highlights move along with the text meanwhile
+      schedule_reapply(150)
     end,
     desc = "Confetti: reapply highlights after text changes",
   })
@@ -105,13 +105,13 @@ local setup_autocommands = function()
     group = augroup_name,
     callback = function()
       -- Only re-setup with fresh colors if user didn't provide custom ones
-      local prev_jobs = jobs
+      local prev_jobs, prev_hl_group_idx = jobs, current_hl_group_idx
       M.setup(_fwd_config)
-      -- Restore jobs and reapply them with the new highlight groups
+      -- Restore the jobs and the next colour, so that it does not start over
+      -- with colours that are already in use
       jobs = prev_jobs
-      if #jobs > 0 then
-        vim.defer_fn(reapply_highlights, 10)
-      end
+      current_hl_group_idx = math.min(prev_hl_group_idx, #usable_hl_groups)
+      schedule_reapply(10)
     end,
     desc = "Confetti: recreate highlight groups when colorscheme changes",
   })
@@ -175,14 +175,11 @@ M.reapply = function()
 end
 
 ---@class ConfettiConfig
----@field reused_hlgroups string[] List of existing highlight groups to use
----@field colors GuiHighlight[] New highlights to create with a lua interface
+---@field reused_hlgroups string[]|nil List of existing highlight groups to use, in this order
+---@field colors GuiHighlight[]|nil New highlights to create with a lua interface
 ---@field log_level number|nil Logging level (vim.log.levels.DEBUG, INFO, WARN, ERROR, OFF). Default: WARN
 
---   config = {
---   hl_groups = {#hex1,#hex2,hlgroup1}
--- }
----@param config Config
+---@param config ConfettiConfig?
 M.setup = function(config)
   -- Reset
   -- Keep the caller's config untouched so a re-setup (e.g. on ColorScheme) picks
@@ -212,20 +209,14 @@ M.setup = function(config)
       table.insert(reused_hlgroups, el)
     end
   end
-  table.sort(reused_hlgroups)
 
-  -- New groups?
+  -- New groups? (never empty: no colors means the default palette)
   new_hlgroups = utils.create_hl_groups(config.colors)
 
   -- Concat valid & new hl groups
   usable_hl_groups = reused_hlgroups
-  for _, v in pairs(new_hlgroups) do
+  for _, v in ipairs(new_hlgroups) do
     table.insert(usable_hl_groups, v)
-  end
-
-  if #usable_hl_groups == 0 then
-    vim.notify("No hl_groups to use!", vim.log.levels.ERROR)
-    return nil
   end
 
   -- Set up autocommands for auto-reapplication
@@ -233,34 +224,6 @@ M.setup = function(config)
 
   constants.log("Using the following HL groups: " .. vim.inspect(usable_hl_groups))
   return M
-end
-
---- Show all Confetti highlight groups with their color values
-M.show_highlights = function()
-  print("\n=== Confetti Highlight Groups ===\n")
-
-  local found_any = false
-  for i = 1, 50 do
-    local group_name = "ConfettiHLGroup" .. i
-    if vim.fn.hlexists(group_name) == 1 then
-      found_any = true
-      local hl = vim.api.nvim_get_hl(0, { name = group_name })
-      print(
-        string.format(
-          "%s: fg=%s bg=%s",
-          group_name,
-          hl.fg and string.format("#%06x", hl.fg) or "none",
-          hl.bg and string.format("#%06x", hl.bg) or "none"
-        )
-      )
-    end
-  end
-
-  if not found_any then
-    print("No Confetti highlight groups found. Run :lua require('confetti').setup() first.")
-  end
-
-  print("\n")
 end
 
 --- Create a test buffer showing all Confetti highlights visually
@@ -276,7 +239,6 @@ M.test_highlights = function()
   vim.api.nvim_set_current_buf(buf)
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].bufhidden = "wipe"
-  vim.api.nvim_buf_set_name(buf, "Confetti Highlight Test")
 
   -- Create namespace for highlights
   local ns_id = vim.api.nvim_create_namespace("confetti_test")
