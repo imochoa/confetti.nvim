@@ -3,9 +3,6 @@ local M = {}
 ---@type number
 M.ns_id = vim.api.nvim_create_namespace("ConfettiHighlights") -- highlight group for this plugin
 
----@type table<string,table>
-M.nvim_global_hl_groups = vim.api.nvim_get_hl(0, {}) -- Known highlight groups
-
 ---@type number
 M.log_level = vim.log.levels.WARN -- Default to WARN (less verbose)
 
@@ -17,7 +14,9 @@ M.log = function(txt)
     vim.notify("[Confetti] " .. vim.inspect(txt), vim.log.levels.DEBUG)
   end
 end
+
 --- Colors optimized for dark backgrounds (vibrant, saturated)
+--- The first ones come from https://tsitsul.in/blog/coloropt/
 --- Foreground is auto-detected by utils.create_hl_groups based on brightness
 M.dark_theme_colors = {
   -- Warm tones
@@ -128,24 +127,5 @@ M.get_default_colors = function()
   end
   return M.dark_theme_colors
 end
-
--- https://tsitsul.in/blog/coloropt/
--- 							*tui-colors*
--- Nvim uses 256 colours by default, ignoring |terminfo| for most terminal types,
--- including "linux" (whose virtual terminals have had 256-colour support since
--- 4.8) and anything claiming to be "xterm".  Also when $COLORTERM or $TERM
--- contain the string "256".
-
--- named colors
--- From the help for 'termguicolors':
---
---     Note that the cterm attributes are still used, not the gui ones.
---
--- Read more:
---
---     :h highlight-args
---     :h cterm-colors
-
--- https://upload.wikimedia.org/wikipedia/commons/e/e7/SVG1.1_Color_Swatch.svg
 
 return M

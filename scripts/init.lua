@@ -12,9 +12,6 @@ else
   --
   vim.opt.rtp:append(bufdir)
   vim.opt.rtp:append(repodir)
-  vim.opt.rtp:append(repodir .. "plugin")
-
-  -- vim.cmd(string.format(":luafile %s/plugin/loadit.lua", repodir))
 end
 
 -- Set up 'mini.test' only when calling headless Neovim (like with `make test`)

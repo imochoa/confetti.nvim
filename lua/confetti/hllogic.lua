@@ -2,11 +2,6 @@ local M = {}
 
 local constants = require("confetti.constants")
 
----@require "confetti.types"
-
--- TODO:use jobs
--- TODO: return nil|Job
-
 --- Buffers that are visible in the current tabpage, each one listed once even
 --- when it is open in several windows (otherwise it gets highlighted twice)
 ---@return number[] bufnrs
@@ -76,7 +71,9 @@ end
 ---@param hl_group hl_group
 ---@return Job|false|nil job `false` when the selection was rejected
 M.visual_selection = function(hl_group)
-  if vim.api.nvim_get_mode().mode ~= "v" then
+  -- Characterwise, linewise or blockwise (CTRL-V) visual mode
+  local mode = vim.api.nvim_get_mode().mode
+  if mode ~= "v" and mode ~= "V" and mode ~= "\22" then
     -- Not in visual mode
     return nil
   end
@@ -84,23 +81,24 @@ M.visual_selection = function(hl_group)
   -- CURRENT visual selection between v .
   -- Last visual selection is between < >
   -- getregion() orders the two positions itself and handles multibyte chars
-  local lines = vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = "v" })
+  local lines = vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = mode })
   if #lines > 1 then
     -- Matching is done line by line, so a multi-line selection can never match
     vim.notify("Confetti: multi-line selections are not supported", vim.log.levels.WARN)
     return false
   end
   local text = table.concat(lines, "")
-  -- local selected_lines = vim.api.nvim_buf_get_lines(0, line1 - 1, end_line, true)
-  -- local selected_text = table.concat(selected_lines, "\n")
-  -- TODO: trim?
-  -- vim.fn.trim(text, mask?, dir?)
+  if mode == "V" then
+    -- A whole line: its indentation is not part of what was meant
+    text = vim.trim(text)
+  end
   if #text == 0 then
     return nil
   end
   constants.log("Visual selection: <" .. text .. ">")
-  -- Match the selection literally: \V makes only backslash special
-  local regexp = "\\V" .. vim.fn.escape(text, "\\")
+  -- Match the selection literally: \V makes only backslash special, and \C
+  -- keeps it case sensitive whatever 'ignorecase' says
+  local regexp = "\\V\\C" .. vim.fn.escape(text, "\\")
   if hl_with_pattern_search(regexp, hl_group) then
     return { fcn = hl_with_pattern_search, args = { regexp, hl_group } }
   end
@@ -119,11 +117,9 @@ M.cword = function(hl_group)
   if current_word == "" then
     return nil
   end
-  -- local regexp = "\\W\\zs" .. current_word .. "\\ze\\W"
-  -- local regexp = "\\s\\zs" .. current_word .. "\\ze\\s"
-  -- But it will still miss vi followed by the punctuation or at the end of the line/file. The right way is to put special word boundary symbols "\<" and "\>" around vi.
-  -- s:\<vi\>:VIM:g
-  local regexp = "\\V\\<" .. vim.fn.escape(current_word, "\\") .. "\\>"
+  -- Whole words only (\< \>), and \C keeps it case sensitive whatever
+  -- 'ignorecase' says, like the treesitter path
+  local regexp = "\\V\\C\\<" .. vim.fn.escape(current_word, "\\") .. "\\>"
   constants.log("regexp: <" .. regexp .. ">")
   if hl_with_pattern_search(regexp, hl_group) then
     return { fcn = hl_with_pattern_search, args = { regexp, hl_group } }
@@ -131,41 +127,13 @@ M.cword = function(hl_group)
   return nil
 end
 
---- Walk a syntax tree and collect the ranges of every node that looks like the
---- one under the cursor, ie. same node type *and* same text.
----@param root TSNode Tree root to walk
+--- Highlight every node that looks like the one under the cursor, ie. same
+--- node type *and* same text, in a single buffer
 ---@param node_type string Treesitter node type to match (eg. "identifier")
----@param node_text string Text a candidate node has to match exactly
----@param bufnr number Buffer the tree belongs to
----@param ranges table[] Accumulator of {row1, col1, row2, col2} entries
----@private
-local collect_matching_nodes = function(root, node_type, node_text, bufnr, ranges)
-  -- Iterative walk: deeply nested trees would be a risk for a recursive one
-  local stack = { root }
-  while #stack > 0 do
-    local node = table.remove(stack)
-    if node:type() == node_type then
-      -- Only pay for the text extraction once the (cheap) type check passed
-      local ok, text = pcall(vim.treesitter.get_node_text, node, bufnr)
-      if ok and text == node_text then
-        table.insert(ranges, { node:range() })
-      end
-    end
-    for idx = node:child_count() - 1, 0, -1 do
-      local child = node:child(idx)
-      if child then
-        stack[#stack + 1] = child
-      end
-    end
-  end
-end
-
---- Highlight every node of the given type & text in a single buffer
----@param node_type string Treesitter node type to match (eg. "identifier")
----@param node_text string Text a candidate node has to match exactly
+---@param node_text string Text a candidate node has to match exactly (no line breaks)
 ---@param hl_group string
 ---@param bufnr number Buffer number to highlight in
----@return boolean ok
+---@return boolean matched
 local hl_with_treesitter_in_buffer = function(node_type, node_text, hl_group, bufnr)
   local ok, parser = pcall(vim.treesitter.get_parser, bufnr)
   if not ok or parser == nil then
@@ -173,35 +141,46 @@ local hl_with_treesitter_in_buffer = function(node_type, node_text, hl_group, bu
     return false
   end
 
-  -- Make sure every tree is up to date before walking it
+  -- Make sure every tree is up to date before asking it for nodes
   if not pcall(function()
     parser:parse()
   end) then
     return false
   end
 
-  local ranges = {}
-  -- for_each_tree also covers injected languages (eg. lua inside markdown)
-  parser:for_each_tree(function(tree, _)
-    local root = tree and tree:root()
-    if root then
-      collect_matching_nodes(root, node_type, node_text, bufnr, ranges)
+  local matched = false
+  -- Find the text first and only then ask treesitter what sits there: looking
+  -- at every node of the tree instead is far too slow to repeat after each edit
+  for idx, line_txt in ipairs(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) do
+    local row, first, last = idx - 1, 0, nil
+    while true do
+      first, last = line_txt:find(node_text, first + 1, true)
+      if not first then
+        break
+      end
+      local range = { row, first - 1, row, last }
+      -- ignore_injections = false: also look into injected languages (eg. lua inside markdown)
+      local node = parser:named_node_for_range(range, { ignore_injections = false })
+      -- A parent can cover exactly the same text, eg. a statement that is nothing but an identifier
+      while node and vim.deep_equal({ node:range() }, range) do
+        if node:type() == node_type then
+          vim.hl.range(bufnr, constants.ns_id, hl_group, { row, first - 1 }, { row, last }, {})
+          matched = true
+          break
+        end
+        node = node:parent()
+      end
     end
-  end)
-
-  for _, range in ipairs(ranges) do
-    local row1, col1, row2, col2 = unpack(range)
-    vim.hl.range(bufnr, constants.ns_id, hl_group, { row1, col1 }, { row2, col2 }, {})
   end
 
-  return #ranges > 0
+  return matched
 end
 
 --- Wrapper that applies treesitter highlighting to all visible buffers
 ---@param node_type string Treesitter node type to match (eg. "identifier")
----@param node_text string Text a candidate node has to match exactly
+---@param node_text string Text a candidate node has to match exactly (no line breaks)
 ---@param hl_group string
----@return boolean ok
+---@return boolean matched
 local hl_with_treesitter = function(node_type, node_text, hl_group)
   local any_success = false
 
@@ -234,10 +213,12 @@ M.treesitter = function(hl_group)
     return nil
   end
 
-  -- Keep it to single-line symbols: with the cursor on eg. a blank line the
-  -- node at the cursor can be a whole function body, and highlighting every
-  -- similar body would paint half the buffer
-  if node_text:match("^%s*$") or node_text:find("\n") then
+  -- Keep it to single symbols. On a blank line the node at the cursor can be a
+  -- whole function body, and in prose (comments, markdown) it is the whole
+  -- comment or paragraph: the word under the cursor is what was meant there
+  -- shortcut: a one-word comment or paragraph still counts as a symbol, so it
+  -- only matches other one-word ones; compare against <cword> if that hurts
+  if node_text == "" or node_text:find("%s") then
     return nil
   end
 
@@ -249,4 +230,5 @@ M.treesitter = function(hl_group)
   end
   return nil
 end
+
 return M

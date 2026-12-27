@@ -1,110 +1,38 @@
 local M = {}
 
----@require "confetti.types"
-
-local constants = require("confetti.constants")
-
----https://forum.rainmeter.net/viewtopic.php?t=29419
----@param hex hexcolor
----@return uint8 r  -- Red
----@return uint8 g  -- Green
----@return uint8 b  -- Blue
-local hex2rgb = function(hex)
-  hex = hex:gsub("#", "")
-  local r, g, b = 0, 0, 0
-  if string.len(hex) == 3 then
-    r = tonumber("0x0" .. hex:sub(1, 1)) or 0
-    g = tonumber("0x0" .. hex:sub(2, 2)) or 0
-    b = tonumber("0x0" .. hex:sub(3, 3)) or 0
-  elseif string.len(hex) == 6 then
-    r = tonumber("0x" .. hex:sub(1, 2)) or 0
-    g = tonumber("0x" .. hex:sub(3, 4)) or 0
-    b = tonumber("0x" .. hex:sub(5, 6)) or 0
-  end
-  return r, g, b
-end
-
+--- Black or white, whichever is easier to read on the given background
 ---https://stackoverflow.com/questions/12043187/how-to-check-if-hex-color-is-too-black
----@param hex hexcolor
----@return boolean is_light
-local is_hex_light = function(hex)
-  local r, g, b = hex2rgb(hex)
-  return (r * 299 + g * 587 + b * 114) > 155000
+---@param bg string Colour name or "#rrggbb"
+---@return string fg
+local readable_fg = function(bg)
+  -- Resolves names ("navy") and hex strings alike; an unknown colour gives -1,
+  -- which reads as white here and is rejected by nvim_set_hl right after
+  local rgb = vim.api.nvim_get_color_by_name(bg)
+  local r = bit.band(bit.rshift(rgb, 16), 255)
+  local g = bit.band(bit.rshift(rgb, 8), 255)
+  local b = bit.band(rgb, 255)
+  return (r * 299 + g * 587 + b * 114) > 155000 and "#000000" or "#ffffff"
 end
 
--- There are two types of UIs for highlighting:
--- cterm	terminal UI (|TUI|)
--- gui	GUI or RGB-capable TUI ('termguicolors')
-
---- Given an array of *bgcolors* with hex color values e.g. {"#cc241d", "#a89984", "#b16286"},
---- create new highlight groups for them and return them
+--- Given an array of highlights e.g. {{ guibg = "#cc241d" }, { guibg = "navy", bold = true }},
+--- create new highlight groups for them and return their names
 ---@param highlights GuiHighlight[]
 ---@return string[] new_hl_groups
 M.create_hl_groups = function(highlights)
   ---@type string[]
   local names = {}
-  local gui_fields = {
-    "altfont",
-    "bold",
-    "inverse",
-    "italic",
-    "nocombine",
-    "standout",
-    "strikethrough",
-    "undercurl",
-    "underdashed",
-    "underdotted",
-    "underdouble",
-    "underline",
-  }
 
-  for i, c in pairs(highlights) do
-    -- name
-    local n = "ConfettiHLGroup" .. i
-    table.insert(names, n)
-    -- constants.log("Creating " .. n)
+  for i, c in ipairs(highlights) do
+    -- Work on a copy: the default palettes are shared tables
+    local opts = vim.deepcopy(c)
+    opts.guibg, opts.guifg, opts.inverse = nil, nil, nil
 
-    -- values
-    local cmd_str = "highlight " .. n .. " "
+    opts.bg = (c.guibg or "") ~= "" and c.guibg or "#ffff00" -- yellow
+    opts.fg = (c.guifg or "") ~= "" and c.guifg or readable_fg(opts.bg)
+    opts.reverse = c.inverse
 
-    -- Default background?
-    if #(c.guibg or "") == 0 then
-      c.guibg = "#ffff00" -- yellow
-    end
-
-    -- Default text color? (only works on hex strings)
-    if #(c.guifg or "") == 0 then
-      if c.guibg:sub(1, 1) == "#" then
-        c.guifg = is_hex_light(c.guibg) and "#000000" or "#ffffff"
-      else
-        c.guifg = "#000000"
-      end
-    end
-
-    -- prepare command
-    if #(c.guifg or "") ~= 0 then
-      cmd_str = cmd_str .. "guifg=" .. c.guifg .. " "
-    end
-    if #(c.guibg or "") ~= 0 then
-      cmd_str = cmd_str .. "guibg=" .. c.guibg .. " "
-    end
-
-    local gui_args = ""
-    for _, f in pairs(gui_fields) do
-      if c[f] or false then
-        gui_args = gui_args .. f .. ","
-      end
-    end
-    if #gui_args > 0 then
-      gui_args = gui_args:sub(1, -2)
-      cmd_str = cmd_str .. "gui=" .. gui_args
-    else
-      -- remove trailing space
-      cmd_str = cmd_str:sub(1, -2)
-    end
-
-    -- create it
-    vim.cmd(cmd_str)
+    names[i] = "ConfettiHLGroup" .. i
+    vim.api.nvim_set_hl(0, names[i], opts)
   end
 
   return names

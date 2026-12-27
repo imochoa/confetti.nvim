@@ -16,12 +16,13 @@ confetti.nvim/
 │   ├── constants.lua     # Namespace, log levels, default colors
 │   ├── utils.lua         # Utility functions (color conversion, hl group creation)
 │   └── hllogic.lua       # Highlighting logic (visual, treesitter, cword)
-├── tests/                # Test files
-│   └── test_example.lua  # Example tests using mini.test
+├── tests/                # Test files (mini.test)
+│   ├── test_example.lua  # Tests for setup, highlighting and auto reapply
+│   └── test_logging.lua  # Tests for the log level setting
 ├── scripts/
 │   └── init.lua          # Test initialization script
-├── deps/                 # Git dependencies (mini.nvim)
-├── doc/                  # Generated documentation
+├── deps/                 # Git dependencies (mini.nvim), not checked in
+├── .github/workflows/    # CI: runs the tests on every pull request
 ├── justfile              # Task runner commands
 ├── .stylua.toml          # Code formatting config
 └── .pre-commit-config.yaml # Git hooks config
@@ -36,7 +37,7 @@ confetti.nvim/
 # List all available commands
 just
 
-# Setup dependencies (mini.nvim, mini.doc)
+# Setup dependencies (mini.nvim)
 just setup
 
 # Run all tests
@@ -45,9 +46,6 @@ just test-all
 # Run a single test file
 just test-file ./tests/test_example.lua
 just test-file file=./tests/test_example.lua
-
-# Generate documentation
-just docs
 
 # Format justfile
 just fmt-just
@@ -61,10 +59,6 @@ nvim --headless --noplugin -u "./scripts/init.lua" -c "lua MiniTest.run()"
 
 # Run single test file
 nvim --headless --noplugin -u "./scripts/init.lua" -c "lua MiniTest.run_file('./tests/test_example.lua')"
-
-# Generate docs
-nvim --headless --noplugin -u "./scripts/init.lua" -c "lua require('mini.doc').generate()"
-nvim --headless --noplugin -u "./scripts/init.lua" -c ":helptags ./doc"
 ```
 
 ### Code Quality
@@ -240,17 +234,15 @@ Always run `pre-commit run --all-files` before committing.
 
 ## Documentation
 
-- Documentation is generated from source code using mini.doc
-- Use special comment formats recognized by mini.doc
-- Regenerate docs after API changes: `just docs`
-- Help tags are automatically generated in `./doc`
+- The README is the documentation; there is no generated help file
+- Update the README's API section after API changes
 
 ## Development Workflow
 
 1. Make code changes in `lua/confetti/`
 2. Format code: `stylua .`
 3. Run tests: `just test-all`
-4. Update docs if needed: `just docs`
+4. Update the README if the API changed
 5. Commit with descriptive messages
 6. Pre-commit hooks run automatically
 
