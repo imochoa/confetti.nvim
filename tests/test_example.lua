@@ -479,4 +479,129 @@ T["highlight display"]["test_highlights buffer has content"] = function()
   expect.no_equality(line_count, 0)
 end
 
+-- Test that the treesitter path really applies highlights to similar nodes
+T["treesitter matching"] = MiniTest.new_set()
+
+--- Highlight at cursor in a freshly parsed lua buffer and report the extmarks
+local setup_lua_buffer = [[
+  local lines, cursor = ...
+  M.setup({ log_level = vim.log.levels.OFF })
+  vim.bo.filetype = 'lua'
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  vim.treesitter.get_parser(0, 'lua'):parse()
+  vim.api.nvim_win_set_cursor(0, cursor)
+  M.highlight_at_cursor()
+  local ns_id = require('confetti.constants').ns_id
+  local texts = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, ns_id, 0, -1, { details = true })) do
+    local row, col, details = mark[2], mark[3], mark[4]
+    local line = vim.api.nvim_buf_get_lines(0, row, row + 1, false)[1] or ''
+    table.insert(texts, line:sub(col + 1, details.end_col))
+  end
+  return texts
+]]
+
+T["treesitter matching"]["highlights every occurrence of the identifier at the cursor"] = function()
+  local texts = child.lua(setup_lua_buffer, {
+    { "local test = 1", "local other = 2", "print(test, test, other)" },
+    { 1, 6 },
+  })
+
+  eq(texts, { "test", "test", "test" })
+end
+
+T["treesitter matching"]["skips occurrences that are not the same node type"] = function()
+  -- The 'test' inside the comment is not an identifier, so treesitter must
+  -- leave it alone (this is what sets it apart from the cword fallback)
+  local texts = child.lua(setup_lua_buffer, {
+    { "local test = 1", "-- test in a comment", "print(test)" },
+    { 1, 6 },
+  })
+
+  eq(texts, { "test", "test" })
+end
+
+T["treesitter matching"]["matches node types other than identifiers"] = function()
+  -- 'hello' also exists as an identifier here, which the cword fallback would
+  -- happily match too
+  local texts = child.lua(setup_lua_buffer, {
+    { "local hello = 1", 'local a = "hello"', 'local b = "hello"' },
+    { 2, 12 },
+  })
+
+  eq(texts, { "hello", "hello" })
+end
+
+T["treesitter matching"]["falls back to cword on a blank line"] = function()
+  -- The node at the cursor is the whole chunk there: highlighting every
+  -- similar one would paint the entire buffer
+  local job = child.lua([[
+    M.setup({ log_level = vim.log.levels.OFF })
+    vim.bo.filetype = 'lua'
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'local x = 1', '', 'local y = 2' })
+    vim.treesitter.get_parser(0, 'lua'):parse()
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    return require('confetti.hllogic').treesitter('ConfettiHLGroup1')
+  ]])
+
+  eq(job, vim.NIL)
+end
+
+-- Test the regex fallback used when treesitter has nothing to offer
+T["cword matching"] = MiniTest.new_set()
+
+--- Highlight the word under the cursor and report the resulting extmarks
+local run_cword = [[
+  local lines, cursor = ...
+  M.setup({ log_level = vim.log.levels.OFF })
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  vim.api.nvim_win_set_cursor(0, cursor)
+  require('confetti.hllogic').cword('ConfettiHLGroup1')
+  local ns_id = require('confetti.constants').ns_id
+  local marks = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, ns_id, 0, -1, { details = true })) do
+    table.insert(marks, { mark[2], mark[3], mark[4].end_col })
+  end
+  return marks
+]]
+
+T["cword matching"]["highlights each occurrence exactly once"] = function()
+  local marks = child.lua(run_cword, {
+    { "local test = 1", "local other = 2", "print(test, test, other)" },
+    { 3, 6 },
+  })
+
+  eq(marks, { { 0, 6, 10 }, { 2, 6, 10 }, { 2, 12, 16 } })
+end
+
+T["cword matching"]["does not highlight a buffer twice when it is split"] = function()
+  local marks = child.lua([[
+    M.setup({ log_level = vim.log.levels.OFF })
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'local test = 1', 'print(test)' })
+    vim.cmd('split')
+    vim.api.nvim_win_set_cursor(0, { 1, 6 })
+    require('confetti.hllogic').cword('ConfettiHLGroup1')
+    local ns_id = require('confetti.constants').ns_id
+    local marks = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, ns_id, 0, -1, { details = true })) do
+      table.insert(marks, { mark[2], mark[3], mark[4].end_col })
+    end
+    return marks
+  ]])
+
+  eq(marks, { { 0, 6, 10 }, { 1, 6, 10 } })
+end
+
+T["cword matching"]["leaves the cursor where it was"] = function()
+  local cursor = child.lua([[
+    M.setup({ log_level = vim.log.levels.OFF })
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'local test = 1', 'print(test, test)' })
+    vim.api.nvim_win_set_cursor(0, { 2, 12 })
+    require('confetti.hllogic').cword('ConfettiHLGroup1')
+    return vim.api.nvim_win_get_cursor(0)
+  ]])
+
+  eq(cursor, { 2, 12 })
+end
+
 return T
